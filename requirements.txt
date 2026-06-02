@@ -1,0 +1,162 @@
+# ============================================================
+# src/document_classifier.py
+# Clasificador de tipo de documento por reglas de palabras clave
+# Adaptado al contexto de documentos de seguros dominicanos
+# Autor: Hector | Máster IA y Machine Learning
+# ============================================================
+
+from typing import Tuple
+
+
+# -----------------------------------------------------------
+# DICCIONARIO DE CLASIFICACIÓN POR PALABRAS CLAVE
+# Cada tipo de documento tiene un conjunto de palabras clave
+# que se esperan encontrar en el texto extraído.
+# El puntaje es la cantidad de palabras encontradas.
+# -----------------------------------------------------------
+
+REGLAS_CLASIFICACION = {
+    "poliza": [
+        "póliza", "poliza", "asegurado", "vigencia", "prima",
+        "cobertura", "suma asegurada", "ramo", "tomador",
+        "beneficiario", "deducible", "franquicia"
+    ],
+    "cedula": [
+        "cédula", "cedula", "junta central electoral", "jce",
+        "república dominicana", "identidad", "nacionalidad",
+        "fecha de nacimiento", "domicilio"
+    ],
+    "matricula": [
+        "matrícula", "matricula", "placa", "chasis", "modelo",
+        "marca", "año", "motor", "tipo de vehículo",
+        "digesett", "tránsito"
+    ],
+    "licencia": [
+        "licencia", "conducir", "vence", "vencimiento",
+        "categoría", "categoria", "clase", "operador",
+        "autorizado para conducir"
+    ],
+    "cotizacion_taller": [
+        "cotización", "cotizacion", "taller", "reparación", "reparacion",
+        "mano de obra", "repuesto", "pieza", "total",
+        "presupuesto", "técnico", "tecnico", "enderezado",
+        "pintura", "latonería", "latoneria"
+    ],
+    "acta_policial": [
+        "accidente", "acta", "digesett", "policía", "policia",
+        "nacional", "colisión", "colision", "impacto",
+        "denuncia", "parte", "informe policial", "atestado"
+    ],
+    "factura": [
+        "factura", "total", "itbis", "ncf", "subtotal",
+        "impuesto", "valor", "cliente", "proveedor",
+        "dgii", "comprobante fiscal"
+    ],
+    "denuncia": [
+        "denuncia", "robo", "hurto", "sustracción", "sustraccion",
+        "ministerio público", "ministerio publico", "fiscalía",
+        "fiscalia", "declaración", "declaracion"
+    ],
+    "informe_ajustador": [
+        "ajustador", "inspección", "inspeccion", "hallazgos",
+        "tasación", "tasacion", "daños", "danos",
+        "valor del daño", "pérdida total", "perdida total"
+    ],
+    "foto_danos": [
+        "fotografía", "fotografia", "imagen", "foto",
+        "evidencia fotográfica", "evidencia fotografica"
+    ]
+}
+
+
+def clasificar_documento(texto: str) -> Tuple[str, float, dict]:
+    """
+    Clasifica el tipo de documento basado en palabras clave.
+
+    Parámetros:
+        texto: Texto extraído del documento mediante OCR
+
+    Retorna:
+        Tuple de:
+            - tipo_documento: string con el tipo detectado
+            - confianza: float entre 0 y 1
+            - puntajes: dict con puntaje de cada tipo (para diagnóstico)
+    """
+    texto_lower = texto.lower()
+    puntajes = {}
+
+    for tipo, palabras_clave in REGLAS_CLASIFICACION.items():
+        coincidencias = sum(
+            1 for palabra in palabras_clave
+            if palabra in texto_lower
+        )
+        # Normalizar: puntaje relativo a la cantidad de palabras del tipo
+        puntajes[tipo] = coincidencias / len(palabras_clave)
+
+    if not any(v > 0 for v in puntajes.values()):
+        return "desconocido", 0.0, puntajes
+
+    # El tipo con mayor puntaje relativo gana
+    tipo_ganador = max(puntajes, key=puntajes.get)
+    confianza = round(min(puntajes[tipo_ganador] * 2, 1.0), 2)  # Escalar a máximo 1.0
+
+    return tipo_ganador, confianza, puntajes
+
+
+def clasificar_multiples_documentos(textos: list) -> list:
+    """
+    Clasifica una lista de textos (páginas de un expediente).
+    Útil cuando se procesa un PDF con múltiples documentos combinados.
+
+    Retorna una lista de dicts con la clasificación de cada página.
+    """
+    resultados = []
+    for i, texto in enumerate(textos):
+        tipo, confianza, puntajes = clasificar_documento(texto)
+        resultados.append({
+            "pagina": i + 1,
+            "tipo_documento": tipo,
+            "confianza": confianza,
+            "puntajes_detalle": puntajes
+        })
+    return resultados
+
+
+def obtener_documentos_presentes(clasificaciones: list) -> dict:
+    """
+    A partir de las clasificaciones por página, determina qué documentos
+    están presentes en el expediente para poblar el campo 'documentos'
+    del esquema de salida.
+
+    Mapea los tipos detectados a los campos del modelo Documentos.
+    """
+    presentes = {
+        "cedula": False,
+        "matricula": False,
+        "licencia": False,
+        "denuncia": False,
+        "cotizacion_taller": False,
+        "fotos_danos": False
+    }
+
+    mapeo = {
+        "cedula": "cedula",
+        "matricula": "matricula",
+        "licencia": "licencia",
+        "denuncia": "denuncia",
+        "acta_policial": "denuncia",       # acta policial cuenta como denuncia
+        "cotizacion_taller": "cotizacion_taller",
+        "factura": "cotizacion_taller",    # facturas cuentan como cotización
+        "foto_danos": "fotos_danos"
+    }
+
+    for clasificacion in clasificaciones:
+        tipo = clasificacion.get("tipo_documento", "")
+        confianza = clasificacion.get("confianza", 0)
+
+        # Solo marcar como presente si hay confianza mínima
+        if tipo in mapeo and confianza >= 0.2:
+            campo = mapeo[tipo]
+            presentes[campo] = True
+
+    return presentes
